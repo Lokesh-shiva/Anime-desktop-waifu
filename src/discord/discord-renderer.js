@@ -78,7 +78,12 @@ async function handleBatch(batch) {
     try {
         const responseObj = await BrainRouter.generateStreaming(
             promptText,
-            { systemInstruction, conversationHistory: streamRecentMessages },
+            // preferLocal: Discord traffic can come from multiple concurrent
+            // chatters — a real risk of hitting cloud API rate limits. Local
+            // has no such limit, so Discord always prefers it regardless of
+            // the normal 1:1 chat's cloud_preferred setting (still respects
+            // CLOUD_ONLY mode if you explicitly force that).
+            { systemInstruction, conversationHistory: streamRecentMessages, preferLocal: true },
             (provisionalEmotion) => {
                 AvatarBridge.sendComplexIntent({ emotion: provisionalEmotion });
             },
