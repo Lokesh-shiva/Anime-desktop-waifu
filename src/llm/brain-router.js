@@ -271,22 +271,20 @@ export const BrainRouter = {
                 fallbackText = sentenceMatch ? sentenceMatch[1] : rawText.slice(0, 300).trim();
             }
 
-            // Local models that ignore the JSON format entirely sometimes fall
-            // into a screenplay-style habit of writing stage directions in
-            // brackets (e.g. "[i'm doing the thing again.]hm, not sure...",
-            // "[tenderness]that's good...") — strip these before display/speech
-            // rather than leaking raw bracket text. Doesn't touch the earlier
-            // [EMOTION:...] tag strip above, which is a different, stricter format.
-            const debracketed = fallbackText.replace(/\[[^\]]*\]/g, '').trim();
-            // Guard against a response that was ONLY a bracket aside — better to
-            // show the odd raw text than send nothing to speak/display at all.
-            if (debracketed) fallbackText = debracketed;
-
             parsed = {
                 text: fallbackText,
                 emotion: this._inferEmotionFromText(rawText),
                 actionHints: {}
             };
+        }
+
+        // Strip screenplay-style bracket asides ("[care]hey, ..." / "hey [care]...")
+        // regardless of which strategy above produced parsed.text — local models
+        // sometimes bake these directly into an otherwise well-formed JSON "text"
+        // field, not just in the raw-text fallback path.
+        if (typeof parsed.text === 'string') {
+            const debracketed = parsed.text.replace(/\[[^\]]*\]/g, '').trim();
+            if (debracketed) parsed.text = debracketed;
         }
 
         // Normalize emotionArc: accept array or fall back from legacy single emotion
