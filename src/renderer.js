@@ -1517,8 +1517,9 @@ async function refreshDiscordStatus() {
     const status = await window.electronAPI.getDiscordStatus();
     if (!status.connected) {
         discordStatusLine.textContent = 'not connected';
-    } else if (status.activeChannelId) {
-        discordStatusLine.textContent = 'connected — listening (type !stop in Discord to stop)';
+    } else if (status.activeChannels?.length > 0) {
+        const n = status.activeChannels.length;
+        discordStatusLine.textContent = `connected — listening in ${n} server${n > 1 ? 's' : ''} (type !stop in Discord to stop)`;
     } else {
         discordStatusLine.textContent = 'connected — idle, waiting for !start in Discord';
     }

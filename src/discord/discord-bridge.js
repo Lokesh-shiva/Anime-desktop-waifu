@@ -3,6 +3,13 @@
  * Self-contained: owns all discord.js usage, filtering, and batching.
  * Exposes a minimal callback/method surface; no other file should reach
  * into discord.js internals directly.
+ *
+ * Per-guild state: the bot can be active (!start) in multiple servers at
+ * once, each with its own listening channel, voice connection, and message
+ * buffer. The one thing kept GLOBAL is the busy flag — there's a single
+ * local LLM behind every server's responses, so only one generation runs
+ * at a time regardless of which guild triggered it; other guilds' buffers
+ * just wait their turn via markFree()'s sweep.
  */
 
 const { Client, GatewayIntentBits, EmbedBuilder } = require('discord.js');
@@ -34,17 +41,31 @@ const BLOCKLIST_RE = new RegExp(
 );
 
 let client = null;
-let activeChannelId = null;
-let voiceConnection = null;
-let audioPlayer = null;
-let busy = false;
-let buffer = []; // [{ username, userId, content }]
-let lastBufferedMessageId = null;
-let lastMessageAtByUser = new Map(); // userId -> timestamp ms
-let debounceTimer = null;
+let busy = false; // GLOBAL — single local LLM, one generation in flight at a time
 let batchReadyCallback = null;
 
-function isFilteredOut(discordMessage) {
+// guildId -> { activeChannelId, voiceConnection, audioPlayer, buffer,
+//              lastBufferedMessageId, lastMessageAtByUser, debounceTimer }
+const guildStates = new Map();
+
+function getGuildState(guildId) {
+    let state = guildStates.get(guildId);
+    if (!state) {
+        state = {
+            activeChannelId: null,
+            voiceConnection: null,
+            audioPlayer: null,
+            buffer: [], // [{ username, userId, content }]
+            lastBufferedMessageId: null,
+            lastMessageAtByUser: new Map(), // userId -> timestamp ms
+            debounceTimer: null,
+        };
+        guildStates.set(guildId, state);
+    }
+    return state;
+}
+
+function isFilteredOut(discordMessage, state) {
     const content = discordMessage.content.trim();
     if (!content) return true;
     if (content.length > MAX_MESSAGE_LENGTH) return true;
@@ -52,49 +73,53 @@ function isFilteredOut(discordMessage) {
 
     const userId = discordMessage.author.id;
     const now = Date.now();
-    const lastAt = lastMessageAtByUser.get(userId) || 0;
+    const lastAt = state.lastMessageAtByUser.get(userId) || 0;
     if (now - lastAt < RATE_LIMIT_WINDOW_MS) return true;
-    lastMessageAtByUser.set(userId, now);
+    state.lastMessageAtByUser.set(userId, now);
 
     return false;
 }
 
-async function joinVoice(voiceChannel) {
-    leaveVoice(); // clean up any prior connection first
+async function joinVoice(voiceChannel, state) {
+    leaveVoice(state); // clean up this guild's prior connection first — never touches other guilds
 
-    voiceConnection = joinVoiceChannel({
+    state.voiceConnection = joinVoiceChannel({
         channelId: voiceChannel.id,
         guildId: voiceChannel.guild.id,
         adapterCreator: voiceChannel.guild.voiceAdapterCreator,
     });
 
-    audioPlayer = createAudioPlayer();
-    voiceConnection.subscribe(audioPlayer);
+    state.audioPlayer = createAudioPlayer();
+    state.voiceConnection.subscribe(state.audioPlayer);
 
-    await entersState(voiceConnection, VoiceConnectionStatus.Ready, 10_000);
+    await entersState(state.voiceConnection, VoiceConnectionStatus.Ready, 10_000);
 }
 
-function leaveVoice() {
-    if (audioPlayer) {
-        audioPlayer.stop();
-        audioPlayer = null;
+function leaveVoice(state) {
+    if (state.audioPlayer) {
+        state.audioPlayer.stop();
+        state.audioPlayer = null;
     }
-    if (voiceConnection) {
-        try { voiceConnection.destroy(); } catch (_) { /* already destroyed */ }
-        voiceConnection = null;
+    if (state.voiceConnection) {
+        try { state.voiceConnection.destroy(); } catch (_) { /* already destroyed */ }
+        state.voiceConnection = null;
     }
 }
 
 /**
- * Play a WAV audio buffer into the active voice connection. Resolves once
- * playback finishes (or immediately if there's no active voice connection),
- * so callers can use it as their "done speaking" signal instead of polling.
+ * Play a WAV audio buffer into the given guild's active voice connection.
+ * Resolves once playback finishes (or immediately if that guild has no
+ * active voice connection), so callers can use it as their "done speaking"
+ * signal instead of polling.
  * @param {Buffer} wavBuffer
+ * @param {string} guildId
  * @returns {Promise<void>}
  */
-function playAudioBuffer(wavBuffer) {
-    if (!voiceConnection || !audioPlayer) return Promise.resolve();
+function playAudioBuffer(wavBuffer, guildId) {
+    const state = guildStates.get(guildId);
+    if (!state || !state.voiceConnection || !state.audioPlayer) return Promise.resolve();
 
+    const audioPlayer = state.audioPlayer;
     return new Promise((resolve) => {
         const resource = createAudioResource(Readable.from(wavBuffer), {
             inputType: StreamType.Arbitrary,
@@ -118,22 +143,22 @@ function playAudioBuffer(wavBuffer) {
     });
 }
 
-function flush() {
-    if (debounceTimer) {
-        clearTimeout(debounceTimer);
-        debounceTimer = null;
+function flush(guildId, state) {
+    if (state.debounceTimer) {
+        clearTimeout(state.debounceTimer);
+        state.debounceTimer = null;
     }
     if (busy) return;
-    if (buffer.length === 0) return;
+    if (state.buffer.length === 0) return;
     if (!batchReadyCallback) return;
 
-    const messages = buffer;
-    const replyToMessageId = lastBufferedMessageId;
-    buffer = [];
-    lastBufferedMessageId = null;
+    const messages = state.buffer;
+    const replyToMessageId = state.lastBufferedMessageId;
+    state.buffer = [];
+    state.lastBufferedMessageId = null;
     busy = true; // set synchronously to prevent a second flush before the
                  // renderer's generation actually starts
-    batchReadyCallback({ channelId: activeChannelId, messages, replyToMessageId });
+    batchReadyCallback({ guildId, channelId: state.activeChannelId, messages, replyToMessageId });
 }
 
 // Called whenever a new message is buffered (and we're free to eventually
@@ -141,17 +166,17 @@ function flush() {
 // their thought across 2-3 messages gets captured in one batch instead of
 // triggering a separate reply per message. Resets on every new message;
 // flushes early if MAX_BATCH_SIZE is hit so it doesn't wait forever.
-function scheduleFlush() {
-    if (busy) return; // markFree() will call scheduleFlush() again once free
-    if (buffer.length === 0) return;
+function scheduleFlush(guildId, state) {
+    if (busy) return; // markFree() sweeps all guilds and calls scheduleFlush() again once free
+    if (state.buffer.length === 0) return;
 
-    if (buffer.length >= MAX_BATCH_SIZE) {
-        flush();
+    if (state.buffer.length >= MAX_BATCH_SIZE) {
+        flush(guildId, state);
         return;
     }
 
-    if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(flush, DEBOUNCE_MS);
+    if (state.debounceTimer) clearTimeout(state.debounceTimer);
+    state.debounceTimer = setTimeout(() => flush(guildId, state), DEBOUNCE_MS);
 }
 
 function start(token) {
@@ -179,20 +204,23 @@ function start(token) {
 
     client.on('messageCreate', async (message) => {
         if (message.author.bot) return;
+        if (!message.guild) return; // DMs not supported — per-guild state assumes a guild
 
+        const guildId = message.guild.id;
+        const state = getGuildState(guildId);
         const content = message.content.trim();
 
         if (content === '!start') {
-            activeChannelId = message.channel.id;
-            buffer = [];
-            if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
-            lastMessageAtByUser.clear();
+            state.activeChannelId = message.channel.id;
+            state.buffer = [];
+            if (state.debounceTimer) { clearTimeout(state.debounceTimer); state.debounceTimer = null; }
+            state.lastMessageAtByUser.clear();
 
             const memberVoiceChannel = message.member?.voice?.channel;
             let replyText = 'Miko is now listening here!';
             if (memberVoiceChannel) {
                 try {
-                    await joinVoice(memberVoiceChannel);
+                    await joinVoice(memberVoiceChannel, state);
                     replyText += ` Joined **${memberVoiceChannel.name}** to speak too.`;
                 } catch (e) {
                     console.error('[DiscordBridge] Failed to join voice channel:', e.message);
@@ -207,11 +235,11 @@ function start(token) {
         }
 
         if (content === '!stop') {
-            if (message.channel.id === activeChannelId) {
-                activeChannelId = null;
-                buffer = [];
-                if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
-                leaveVoice();
+            if (message.channel.id === state.activeChannelId) {
+                state.activeChannelId = null;
+                state.buffer = [];
+                if (state.debounceTimer) { clearTimeout(state.debounceTimer); state.debounceTimer = null; }
+                leaveVoice(state);
                 message.reply('Miko has stopped listening.').catch((e) =>
                     console.error('[DiscordBridge] Failed to reply to !stop:', e.message)
                 );
@@ -219,8 +247,8 @@ function start(token) {
             return;
         }
 
-        if (!activeChannelId || message.channel.id !== activeChannelId) return;
-        if (isFilteredOut(message)) return;
+        if (!state.activeChannelId || message.channel.id !== state.activeChannelId) return;
+        if (isFilteredOut(message, state)) return;
 
         // Guild nickname / display name, not the raw account username (which
         // is often an ugly handle-and-numbers combo). Falls back to the raw
@@ -230,9 +258,9 @@ function start(token) {
         const displayName = message.member?.displayName || message.author.username;
         const userId = message.author.id;
         discordUserMemory.recordMessage(userId, displayName, content);
-        buffer.push({ username: displayName, userId, content });
-        lastBufferedMessageId = message.id;
-        scheduleFlush();
+        state.buffer.push({ username: displayName, userId, content });
+        state.lastBufferedMessageId = message.id;
+        scheduleFlush(guildId, state);
     });
 
     client.on('error', (err) => {
@@ -246,19 +274,16 @@ function start(token) {
 }
 
 function stop() {
-    if (debounceTimer) {
-        clearTimeout(debounceTimer);
-        debounceTimer = null;
+    for (const state of guildStates.values()) {
+        if (state.debounceTimer) clearTimeout(state.debounceTimer);
+        leaveVoice(state);
     }
-    leaveVoice();
+    guildStates.clear();
     if (client) {
         client.destroy();
         client = null;
     }
-    activeChannelId = null;
     busy = false;
-    buffer = [];
-    lastMessageAtByUser.clear();
 }
 
 function onBatchReady(callback) {
@@ -287,13 +312,21 @@ async function sendResponse(channelId, text, replyToMessageId = null) {
 
 function markFree() {
     busy = false;
-    scheduleFlush(); // in case messages piled up while busy
+    // Sweep every guild — whichever has a pending buffer gets its turn.
+    // Order is insertion order (Map), i.e. roughly "whoever's been waiting longest".
+    for (const [guildId, state] of guildStates.entries()) {
+        scheduleFlush(guildId, state);
+    }
 }
 
 function getStatus() {
+    const active = [];
+    for (const [guildId, state] of guildStates.entries()) {
+        if (state.activeChannelId) active.push({ guildId, channelId: state.activeChannelId });
+    }
     return {
         connected: !!client,
-        activeChannelId
+        activeChannels: active
     };
 }
 

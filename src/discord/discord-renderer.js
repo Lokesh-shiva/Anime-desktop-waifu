@@ -126,7 +126,7 @@ async function handleBatch(batch) {
                 // mouth movements matching what's actually audible in Discord.
                 await Promise.all([
                     VoiceService.playMuted(audioResult),
-                    window.electronAPI.playDiscordVoiceAudio(audioResult.audio)
+                    window.electronAPI.playDiscordVoiceAudio(audioResult.audio, batch.guildId)
                 ]);
             }
         }
