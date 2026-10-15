@@ -7,14 +7,18 @@
         "start": "electron .",
         "start:dev": "electron . --dev",
         "build": "electron-builder",
-        "build:dir": "electron-builder --dir"
+        "build:dir": "electron-builder --dir",
+        "test": "node --test --no-warnings \"tests/**/*.test.mjs\"",
+        "vrm:preview": "node tools/vrm-preview-server.js"
     },
     "dependencies": {
         "@discordjs/voice": "^0.19.2",
+        "@pixiv/three-vrm": "^3.5.5",
         "discord.js": "^14.27.0",
         "opusscript": "^0.0.8",
         "pixi-live2d-display": "^0.4.0",
         "pixi.js": "^7.3.2",
+        "three": "^0.186.1",
         "tweetnacl": "^1.0.3"
     },
     "devDependencies": {
