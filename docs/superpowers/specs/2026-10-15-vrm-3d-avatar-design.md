@@ -1,7 +1,7 @@
 # VRM 3D Avatar with LLM-Driven Gestures — Design
 
 Date: 2026-10-15
-Status: Draft for review
+Status: Implemented (phases 1-4); phase 5 (character restyle) is a separate project
 
 ## Goal
 

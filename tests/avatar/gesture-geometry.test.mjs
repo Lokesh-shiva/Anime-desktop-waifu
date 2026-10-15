@@ -76,6 +76,20 @@ test('point: the right index fingertip is well forward of the body', () => {
     assert.ok(tip[2] > 0.28, `index tip z = ${tip[2].toFixed(3)}`);
 });
 
+test('point: the arm is held out forward at about shoulder height, not hanging or flung sideways', () => {
+    const s = poseAt('point');
+    const shoulder = s.rightUpperArm.pos;
+    const elbow = s.rightLowerArm.pos;
+    const p = palm(s, 'right');
+    const upper = [elbow[0] - shoulder[0], elbow[1] - shoulder[1], elbow[2] - shoulder[2]];
+    const fore = [p[0] - elbow[0], p[1] - elbow[1], p[2] - elbow[2]];
+    const cos = (upper[0] * fore[0] + upper[1] * fore[1] + upper[2] * fore[2]) / (Math.hypot(...upper) * Math.hypot(...fore));
+    assert.ok(cos > 0.5, `arm roughly straight (cos ${cos.toFixed(2)})`);
+    assert.ok(p[2] > 0.35, `hand well forward (z ${p[2].toFixed(2)})`);
+    assert.ok(Math.abs(p[1] - shoulder[1]) < 0.12, `hand near shoulder height (dy ${(p[1] - shoulder[1]).toFixed(2)})`);
+    assert.ok(Math.abs(p[0] - shoulder[0]) < 0.20, `not flung sideways (dx ${(p[0] - shoulder[0]).toFixed(2)})`);
+});
+
 test('peace_sign: right palm is raised beside the face', () => {
     const s = poseAt('peace_sign');
     near(palm(s, 'right'), [-0.2, 1.45, 0.2], 0.12, 'palm to cheek height');

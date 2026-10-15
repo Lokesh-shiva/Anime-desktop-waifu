@@ -22,6 +22,10 @@ TTS server (Python) auto-starts on port 19765. LLM runs via LM Studio (port 1234
 | `src/memory/prompt-builder.js` | Assembles system prompt + memory context |
 | `src/voice/voice-service.js` | TTS orchestration (ElevenLabs or system) |
 | `src/avatar/brain-router.js` | Emotion arc → Live2D motion mapping |
+| `src/avatar/vrm/vrm-core.js` | 3D avatar brain: signals in, one `{expressions, bones, lookAt}` frame out (no three.js) |
+| `src/avatar/vrm/vrm-renderer.js` | three.js + three-vrm scene, camera, loop (browser only) |
+| `src/avatar/vrm/gesture-library.js` | The 20 LLM-selectable gestures (data), validator, prompt block |
+| `src/avatar/vrm/vrm-pose-config.js` | Bone names, regions, arms-down rest pose, joint limits, axis signs |
 | `src/vision/ScreenWatcher.js` | Screen capture → VLM description |
 | `src/vision/CameraWatcher.js` | Webcam → VLM description |
 | `src/settings.js` | All settings getters/setters + localStorage keys |
@@ -49,6 +53,16 @@ Every response must be:
 {"text": "...", "emotionArc": [...], "actionHints": {...}}
 ```
 Parsed in `brain-router.js → _parseLLMResponse()`.
+
+## 3D avatar (VRM)
+Optional second renderer, off by default (Live2D stays the default and the fallback). Chosen with
+`avatarRenderer: 'vrm'` in `avatar-settings.json` (tray → "Avatar renderer", "Choose 3D model…").
+`main.js` loads `src/avatar/vrm/avatar-window-vrm.html` instead of `avatar-window.html`.
+`AvatarController` is Live2D-only and is not used here; `VrmAvatarCore` reuses the same pure animators.
+The LLM may add optional `"gesture"` / `"gestureAt"` JSON fields (validated in `brain-router.js`,
+timed in `renderer.js`). Per-model gesture tweaks live next to the model as `<name>.gestures.json`.
+Dev tools: `npm run vrm:preview` (preview page + QA contact sheets), `npm test` (node:test, `tests/`).
+Calibration notes: three-vrm's positive `lookAt` yaw looks toward screen-left (`LOOKAT_AXES.yawSign = -1`).
 
 ## Conversation history
 Passed as proper `messages[]` array to LLM APIs (not embedded in system prompt). Lives in `memoryManager.recentMessages` (last 10 turns), forwarded via `options.conversationHistory` in every adapter.

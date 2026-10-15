@@ -125,7 +125,17 @@ let freezeAfterGesture = false;
 
 const SHEET_DEFAULTS = { framing: 'half', azimuth: 0, perRow: 3, tileW: 320, tileH: 540 };
 
+/** A hidden tab lays the stage out at 0x0, which would produce silently blank sheets. */
+function requireVisibleStage() {
+    const stage = $('avatar-container');
+    if (!stage.clientWidth || !stage.clientHeight) {
+        throw new Error('The preview stage has zero size (the page is hidden). Make the tab visible and try again.');
+    }
+    renderer.resize();
+}
+
 function newSheet(count, o) {
+    requireVisibleStage();
     const sheet = document.createElement('canvas');
     sheet.width = o.perRow * o.tileW;
     sheet.height = Math.ceil(count / o.perRow) * o.tileH;

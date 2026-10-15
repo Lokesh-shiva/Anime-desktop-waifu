@@ -198,8 +198,8 @@ export const GESTURES = Object.freeze({
         duration: 4.5, fadeIn: 0.8, fadeOut: 1.0, peak: 0,
         keys: [
             key(0.00, {
-                ...arm('right', [-40, 55, 100], [3, 103, 5], [-26, -6, 8]),
-                ...arm('left', [-29, -43, -100], [12, -84, -6], [6, -7, 10]),
+                ...arm('right', [-13, 55, 77], [0, 116, 1], [3, -14, 14]),
+                ...arm('left', [-9, -39, -99], [3, -101, 0], [-31, 10, 9]),
                 ...SOFT('right'), ...SOFT('left'),
                 head: [8, 0, -4], spine: [5, 0, 0],
             }),
@@ -232,7 +232,7 @@ export const GESTURES = Object.freeze({
         duration: 2.6, fadeIn: 0.4, fadeOut: 0.5, peak: 0,
         keys: [
             key(0.00, {
-                ...arm('right', [27, 33, -46], [0, 76, -1], [-1, 11, 31]),
+                ...arm('right', [0, 72, 4], [0, 18, 0], [0, 0, 0]),
                 ...hand('right', { thumb: 0.5, index: 0, middle: 1, ring: 1, little: 1 }),
             }),
             key(1.00, {}),
@@ -300,8 +300,8 @@ export const GESTURES = Object.freeze({
         duration: 5.0, fadeIn: 0.8, fadeOut: 0.9, peak: 0,
         keys: [
             key(0.00, {
-                ...arm('right', [-46, 57, 100], [14, 83, 6], [35, 10, -2]),
-                ...arm('left', [-48, -48, -100], [19, -70, -8], [-10, 0, -7]),
+                ...arm('right', [-7, 59, 83], [0, 103, 0], [15, -1, -1]),
+                ...arm('left', [-15, -42, -100], [7, -87, 0], [29, 5, 16]),
                 ...SOFT('right'), ...SOFT('left'),
             }),
             key(1.00, {}),
