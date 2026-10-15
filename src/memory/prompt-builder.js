@@ -5,6 +5,7 @@
  */
 
 import { DEFAULT_CONFIG } from '../llm/llm-interface.js';
+import { gesturePromptBlock } from '../avatar/vrm/gesture-library.js';
 
 // Confidence thresholds for phrasing
 const CONFIDENCE = {
@@ -40,7 +41,9 @@ function formatFactByConfidence(fact) {
  * @returns {string}
  */
 export function buildSystemPrompt(memoryContext, presenceHints, recentMessages, visionContext) {
-    let prompt = DEFAULT_CONFIG.systemPrompt;
+    // Body-language gestures are optional and ignored by the Live2D avatar, so
+    // the block is always appended and costs a small, fixed number of tokens.
+    let prompt = DEFAULT_CONFIG.systemPrompt + gesturePromptBlock();
 
     const hasFacts    = memoryContext?.facts?.length > 0;
     const hasSummary  = !!memoryContext?.sessionSummary;

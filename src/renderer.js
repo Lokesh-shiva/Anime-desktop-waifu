@@ -36,6 +36,7 @@ import { memoryManager } from './memory/memory-manager.js';
 import { buildSystemPrompt } from './memory/prompt-builder.js';
 import { getTimeOfDayTone, getRichTimeContext, getInputRhythmHint, IdlePresence, ProactiveIdle, WeatherContext } from './presence/presence.js';
 import { AvatarBridge } from './avatar/avatar-bridge.js';
+import { scheduleGesture, estimateSpeechMs } from './avatar/vrm/gesture-schedule.js';
 import { VoiceService } from './voice/voice-service.js';
 import {
     isVoiceEnabled,
@@ -109,6 +110,7 @@ let emotionArcTimers = [];
 // Pending arc state — kept so we can reschedule when real audio duration arrives.
 let _pendingArc      = null;
 let _pendingArcHints = {};
+let _pendingGesture  = null; // { name, at } waiting for real audio timing
 
 function clearEmotionArcTimers() {
     emotionArcTimers.forEach(id => clearTimeout(id));
@@ -128,8 +130,9 @@ function clearEmotionArcTimers() {
  * @param {number} durationMs   - total playback duration to map `at` values against
  * @param {Object} actionHints
  * @param {number} [elapsedMs=0] - ms already elapsed since audio started (for reschedule)
+ * @param {{name: string, at: number}|null} [gesture=null] - body-language gesture on the same timeline
  */
-function _scheduleArcBeats(arc, durationMs, actionHints, elapsedMs = 0) {
+function _scheduleArcBeats(arc, durationMs, actionHints, elapsedMs = 0, gesture = null) {
     clearEmotionArcTimers();
     arc.forEach(beat => {
         const absoluteMs = beat.at * durationMs;
@@ -151,6 +154,11 @@ function _scheduleArcBeats(arc, durationMs, actionHints, elapsedMs = 0) {
             emotionArcTimers.push(setTimeout(fire, delay));
         }
     });
+
+    // The gesture follows the same timeline (same grace window) as the beats.
+    const gestureTimer = scheduleGesture(gesture, durationMs, elapsedMs,
+        (name) => AvatarBridge.sendComplexIntent({ gesture: name }));
+    if (gestureTimer !== null) emotionArcTimers.push(gestureTimer);
 }
 
 /**
@@ -161,8 +169,9 @@ function _scheduleArcBeats(arc, durationMs, actionHints, elapsedMs = 0) {
  * @param {Array<{label, intensity, at}>} arc
  * @param {string} text       - spoken text, used to estimate duration before audio loads
  * @param {Object} actionHints
+ * @param {{name: string, at: number}|null} [gesture=null] - optional gesture from the LLM
  */
-export function playEmotionArc(arc, text, actionHints = {}) {
+export function playEmotionArc(arc, text, actionHints = {}, gesture = null) {
     if (!arc || arc.length === 0) {
         console.warn('[Arc] No arc to play');
         return;
@@ -180,11 +189,26 @@ export function playEmotionArc(arc, text, actionHints = {}) {
         });
     }
 
+    // A gesture at the very start goes out with the first beat.
+    if (gesture && gesture.at <= 0.01) {
+        AvatarBridge.sendComplexIntent({ gesture: gesture.name });
+    }
+
     // Store remaining beats (at > 0) — they'll be scheduled against real audio
     // duration by onDuration / onAudioStart, not against a guess.
     _pendingArc      = arc.filter(b => b.at > 0.01);
     _pendingArcHints = actionHints;
+    _pendingGesture  = gesture && gesture.at > 0.01 ? gesture : null;
     console.log(`[Arc] ${_pendingArc.length} beats queued for audio-sync`);
+
+    // With voice off no audio duration will ever arrive, so a later gesture
+    // would wait forever. Time it against a reading-speed estimate instead.
+    if (_pendingGesture && !isVoiceEnabled()) {
+        const timer = scheduleGesture(_pendingGesture, estimateSpeechMs(text), 0,
+            (name) => AvatarBridge.sendComplexIntent({ gesture: name }));
+        if (timer !== null) emotionArcTimers.push(timer);
+        _pendingGesture = null;
+    }
 }
 
 // ── Chat history ──────────────────────────────────────────────────────────────
@@ -335,7 +359,7 @@ function updateUI(state, payload) {
             {
                 const spoken = typeof payload === 'string' ? payload : (payload?.text || '');
                 // Fire emotion arc across the speech duration
-                if (payload?.emotionArc) playEmotionArc(payload.emotionArc, spoken, payload?.actionHints || {});
+                if (payload?.emotionArc) playEmotionArc(payload.emotionArc, spoken, payload?.actionHints || {}, payload?.gesture || null);
                 // Trigger voice if enabled
                 if (isVoiceEnabled() && spoken) VoiceService.speak(spoken, payload?.emotion || null);
             }
@@ -1972,23 +1996,27 @@ VoiceService.onStart(() => {
 // arc beats (at > 0) against actual playback length from t=0.
 // The at=0 beat already fired in playEmotionArc() above.
 VoiceService.onDuration((realMs) => {
-    if (!_pendingArc || _pendingArc.length === 0) return;
-    const arc   = _pendingArc;
-    const hints = _pendingArcHints;
+    if ((!_pendingArc || _pendingArc.length === 0) && !_pendingGesture) return;
+    const arc     = _pendingArc || [];
+    const hints   = _pendingArcHints;
+    const gesture = _pendingGesture;
     _pendingArc = null; // prevent double-schedule if canplaythrough fires twice
+    _pendingGesture = null;
     console.log(`[Arc] Scheduling ${arc.length} beats synced to audio (${realMs.toFixed(0)}ms)`);
-    _scheduleArcBeats(arc, realMs, hints, 0);
+    _scheduleArcBeats(arc, realMs, hints, 0, gesture);
 });
 
 // Fallback: if onDuration never fired (e.g. very short clip) but audio started,
 // fire any still-pending beats immediately against a 1500ms floor estimate.
 VoiceService.onAudioStart(() => {
-    if (!_pendingArc || _pendingArc.length === 0) return;
-    const arc   = _pendingArc;
-    const hints = _pendingArcHints;
+    if ((!_pendingArc || _pendingArc.length === 0) && !_pendingGesture) return;
+    const arc     = _pendingArc || [];
+    const hints   = _pendingArcHints;
+    const gesture = _pendingGesture;
     _pendingArc = null;
+    _pendingGesture = null;
     console.log(`[Arc] onAudioStart fallback — scheduling ${arc.length} beats (1500ms floor)`);
-    _scheduleArcBeats(arc, 1500, hints, 0);
+    _scheduleArcBeats(arc, 1500, hints, 0, gesture);
 });
 
 VoiceService.onEnd(() => {

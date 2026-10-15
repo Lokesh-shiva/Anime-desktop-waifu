@@ -9,6 +9,7 @@ import OllamaAdapter from './ollama-adapter.js';
 import LMStudioAdapter from './lmstudio-adapter.js';
 import CloudAdapter from './cloud-adapter.js';
 import OpenRouterAdapter from './openrouter-adapter.js';
+import { isValidGesture } from '../avatar/vrm/gesture-library.js';
 
 /**
  * Get the local adapter based on settings (LM Studio or Ollama)
@@ -319,13 +320,36 @@ export const BrainRouter = {
         const finalArc = emotionArc || [{ label: 'neutral', intensity: 0.5, at: 0 }];
         console.log('[Brain] Parsed arc:', finalArc.map(b => `${b.label}@${b.at.toFixed(2)}(${b.intensity.toFixed(2)})`).join(' → '));
 
+        // Optional body-language gesture; keep it out of the boolean actionHints.
+        const { gesture: _g, gestureAt: _ga, ...cleanHints } = parsed.actionHints || {};
+
         return {
             text: parsed.text || '',
             emotionArc: finalArc,
             // Keep legacy .emotion as first arc entry so old callsites still work
             emotion: finalArc[0],
-            actionHints: parsed.actionHints || {}
+            actionHints: cleanHints,
+            gesture: this._normalizeGesture(parsed)
         };
+    },
+
+    /**
+     * Pull the optional body-language gesture out of a parsed LLM reply.
+     * Accepts top-level "gesture"/"gestureAt" (as prompted) or the same keys
+     * nested inside actionHints (small models sometimes nest them). Unknown or
+     * malformed values become null: a bad gesture must never break a reply.
+     * @returns {{name: string, at: number}|null}
+     */
+    _normalizeGesture(parsed) {
+        const raw = parsed.gesture ?? parsed.actionHints?.gesture;
+        if (typeof raw !== 'string') return null;
+        const name = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+        if (!isValidGesture(name)) return null;
+        const atRaw = parsed.gestureAt ?? parsed.actionHints?.gestureAt;
+        const at = typeof atRaw === 'number' && Number.isFinite(atRaw)
+            ? Math.min(0.8, Math.max(0, atRaw))
+            : 0;
+        return { name, at };
     },
 
     _inferEmotionFromText(text) {

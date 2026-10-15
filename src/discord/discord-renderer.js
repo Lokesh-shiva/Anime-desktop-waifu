@@ -101,7 +101,7 @@ async function handleBatch(batch) {
         // handler) — this drives lip-sync/expression changes, not just the
         // single provisional beat above.
         if (responseObj.emotionArc) {
-            playEmotionArc(responseObj.emotionArc, responseObj.text, responseObj.actionHints || {});
+            playEmotionArc(responseObj.emotionArc, responseObj.text, responseObj.actionHints || {}, responseObj.gesture || null);
         }
 
         // Synthesize first, THEN send text + start voice playback together —
