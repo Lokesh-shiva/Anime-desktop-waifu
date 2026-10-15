@@ -1,7 +1,8 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, Tray, Menu, nativeImage, desktopCapturer, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, Tray, Menu, nativeImage, desktopCapturer, screen, dialog } = require('electron');
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const vrmPaths = require('./src/avatar/vrm/vrm-paths.js');
 
 // ── GPU optimisation — must be called BEFORE app 'ready' ─────────────────────
 // Forces Electron onto the discrete NVIDIA GPU instead of Intel integrated.
@@ -163,6 +164,41 @@ function saveAvatarSettings(updates) {
     } catch (e) { console.error('[Main] Failed to save avatar settings:', e); }
 }
 
+// ── 3D (VRM) avatar helpers ───────────────────────────────────────────────
+// avatar-settings.json keys: avatarRenderer ('live2d' | 'vrm'), vrmModelPath,
+// vrmFraming ('bust' | 'half' | 'full'), vrmMaxFps (30 | 60). Live2D is the default.
+const VRM_DIR = path.join(resourcesBase, '3D_Models');
+
+function resolveVrmModelPath(settings = loadAvatarSettings()) {
+    return vrmPaths.resolveVrmModelPath(settings, VRM_DIR);
+}
+
+function usingVrmRenderer(settings = loadAvatarSettings()) {
+    return vrmPaths.usingVrmRenderer(settings, VRM_DIR);
+}
+
+/** Close and reopen the avatar window after the renderer, model or view settings changed. */
+function recreateAvatarWindow() {
+    const wasOpen = avatarWindow && !avatarWindow.isDestroyed();
+    closeAvatarWindow();
+    if (wasOpen) createAvatarWindow();
+    rebuildTrayMenu();
+}
+
+/** Let the user pick a .vrm; switches to the 3D renderer and shows it. */
+async function chooseVrmModel() {
+    const result = await dialog.showOpenDialog({
+        title: 'Choose a 3D character (.vrm)',
+        filters: [{ name: 'VRM model', extensions: ['vrm'] }],
+        properties: ['openFile'],
+    });
+    if (result.canceled || !result.filePaths[0]) return;
+    saveAvatarSettings({ vrmModelPath: result.filePaths[0], avatarRenderer: 'vrm' });
+    closeAvatarWindow();
+    createAvatarWindow(); // open it even if the avatar was off, so the choice is visible
+    rebuildTrayMenu();
+}
+
 /**
  * Clamp a window's top-left position so its full bounds stay within the
  * work area of whichever display it's closest to. Prevents the frameless,
@@ -244,6 +280,50 @@ function rebuildTrayMenu() {
         },
         { type: 'separator' },
         {
+            label: `Avatar renderer: ${usingVrmRenderer() ? '3D (VRM)' : 'Live2D'} — click to switch`,
+            click: () => {
+                const settings = loadAvatarSettings();
+                if (settings.avatarRenderer === 'vrm') {
+                    saveAvatarSettings({ avatarRenderer: 'live2d' });
+                } else if (resolveVrmModelPath(settings)) {
+                    saveAvatarSettings({ avatarRenderer: 'vrm' });
+                } else {
+                    chooseVrmModel(); // no 3D model yet: ask for one (this also switches to 3D)
+                    return;
+                }
+                recreateAvatarWindow();
+            }
+        },
+        {
+            label: 'Choose 3D model…',
+            click: () => { chooseVrmModel(); }
+        },
+        {
+            label: '3D view',
+            submenu: [
+                ...['bust', 'half', 'full'].map((framing) => ({
+                    label: `Framing: ${framing}`,
+                    type: 'radio',
+                    checked: (loadAvatarSettings().vrmFraming || 'half') === framing,
+                    click: () => {
+                        saveAvatarSettings({ vrmFraming: framing });
+                        if (usingVrmRenderer()) recreateAvatarWindow();
+                    }
+                })),
+                { type: 'separator' },
+                ...[60, 30].map((fps) => ({
+                    label: `Frame rate: ${fps} fps`,
+                    type: 'radio',
+                    checked: (loadAvatarSettings().vrmMaxFps || 60) === fps,
+                    click: () => {
+                        saveAvatarSettings({ vrmMaxFps: fps });
+                        if (usingVrmRenderer()) recreateAvatarWindow();
+                    }
+                })),
+            ]
+        },
+        { type: 'separator' },
+        {
             label: 'Quit',
             click: forceQuit
         }
@@ -291,7 +371,9 @@ function createAvatarWindow() {
         }
     });
 
-    avatarWindow.loadFile(path.join(__dirname, 'src', 'avatar', 'avatar-window.html'));
+    // The 3D renderer has its own page; Live2D stays the default and the fallback.
+    const avatarPage = usingVrmRenderer(saved) ? path.join('vrm', 'avatar-window-vrm.html') : 'avatar-window.html';
+    avatarWindow.loadFile(path.join(__dirname, 'src', 'avatar', avatarPage));
 
     // DevTools only in dev mode
     if (isDev) avatarWindow.webContents.openDevTools({ mode: 'detach' });
@@ -317,7 +399,13 @@ function createAvatarWindow() {
 
     avatarWindow.on('show',   () => rebuildTrayMenu());
     avatarWindow.on('hide',   () => rebuildTrayMenu());
-    avatarWindow.on('closed', () => { avatarWindow = null; rebuildTrayMenu(); });
+    // Capture this window: after a "recreate" a newer window may already be assigned,
+    // and the old one's 'closed' event must not clear it.
+    const thisWindow = avatarWindow;
+    avatarWindow.on('closed', () => {
+        if (avatarWindow === thisWindow) avatarWindow = null;
+        rebuildTrayMenu();
+    });
 
     // Hide initially until model loads
     avatarWindow.once('ready-to-show', () => {
@@ -623,6 +711,43 @@ ipcMain.handle('get-avatar-model-path', async () => {
         console.error('[Main] Failed to load avatar settings:', e);
     }
     return DEFAULT_MODEL_PATH;
+});
+
+/**
+ * 3D avatar config for the VRM window: which file to load plus view settings.
+ */
+ipcMain.handle('get-vrm-config', async () => {
+    const settings = loadAvatarSettings();
+    const modelPath = resolveVrmModelPath(settings);
+    if (!modelPath) return { path: null };
+    return {
+        path: modelPath,
+        framing: settings.vrmFraming || 'half',
+        maxFps: settings.vrmMaxFps || 60,
+        overrides: vrmPaths.loadVrmOverrides(modelPath),
+    };
+});
+
+/**
+ * Read the configured .vrm for the avatar window. Only the resolved model path
+ * is served, so the window cannot ask for arbitrary files.
+ */
+ipcMain.handle('read-vrm-file', async (event, requestedPath) => {
+    const allowed = resolveVrmModelPath();
+    if (!vrmPaths.isAllowedVrmRead(requestedPath, allowed)) {
+        throw new Error('Refusing to read a file that is not the configured 3D model');
+    }
+    return fs.readFileSync(allowed);
+});
+
+/**
+ * The 3D avatar could not start (bad file, WebGL failure): fall back to Live2D
+ * so the user is never left without an avatar.
+ */
+ipcMain.on('avatar-vrm-failed', (event, message) => {
+    console.error('[Main] 3D avatar failed, falling back to Live2D:', message);
+    saveAvatarSettings({ avatarRenderer: 'live2d' });
+    recreateAvatarWindow();
 });
 
 /**

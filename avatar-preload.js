@@ -41,4 +41,9 @@ contextBridge.exposeInMainWorld('avatarAPI', {
     // Persist model zoom/scale across restarts
     saveTransform: (data) => ipcRenderer.invoke('save-avatar-transform', data),
     loadTransform: () => ipcRenderer.invoke('load-avatar-transform'),
+
+    // 3D (VRM) avatar
+    getVrmConfig: () => ipcRenderer.invoke('get-vrm-config'),
+    readVrmFile: (path) => ipcRenderer.invoke('read-vrm-file', path),
+    reportVrmFailure: (message) => ipcRenderer.send('avatar-vrm-failed', message),
 });
