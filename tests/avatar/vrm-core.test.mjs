@@ -212,3 +212,45 @@ test('a custom gesture player (e.g. a different cooldown) can be injected', () =
     core.handleComplexIntent({ gesture: 'wave' });
     assert.equal(core.player.isActive('wave'), true);
 });
+
+// ── Review fix: the app delivers the emotion beat (with actionHints) and the LLM's
+// gesture as two separate intents; the explicit gesture must win. ──────────────
+
+test('the real two-intent sequence: the LLM gesture replaces a hint-started one', () => {
+    const core = makeCore();
+    core.handleComplexIntent({ emotion: { label: 'shy', intensity: 0.8 }, actionHints: { shy: true } }); // zero beat
+    assert.equal(core.player.isActive('fidget_hands'), true, 'the hint default started first');
+    core.handleComplexIntent({ gesture: 'wave' });                                                       // then the LLM gesture
+    assert.equal(core.player.isActive('wave'), true, 'the explicit gesture plays');
+    run(core, 0.6);
+    assert.equal(core.player.isActive('fidget_hands'), false, 'the hint gesture was replaced');
+});
+
+test('an explicit gesture is not rejected by the cooldown of a hint-started gesture, even seconds later', () => {
+    const core = makeCore();
+    core.handleComplexIntent({ emotion: { label: 'shy', intensity: 0.8 }, actionHints: { shy: true } });
+    run(core, 2.4);                                                    // gestureAt 0.4 of a 6 s reply
+    core.handleComplexIntent({ gesture: 'wave' });
+    assert.equal(core.player.isActive('wave'), true);
+
+    const late = makeCore();
+    late.handleComplexIntent({ emotion: { label: 'shy', intensity: 0.8 }, actionHints: { shy: true } });
+    run(late, 4.5);                                                    // hint gesture (3.6 s) finished; player cooldown (6 s) still running
+    assert.equal(late.player.isActive('fidget_hands'), false);
+    late.handleComplexIntent({ gesture: 'wave' });
+    assert.equal(late.player.isActive('wave'), true, 'a late explicit gesture is not blocked by the cooldown of the hint gesture');
+});
+
+test('after an explicit gesture, hint defaults stay quiet for the next 20 s (one gesture per reply)', () => {
+    const core = makeCore();
+    core.handleComplexIntent({ gesture: 'nod' });
+    run(core, 8); // past the 6 s player cooldown, inside the 20 s hint window
+    core.handleComplexIntent({ emotion: { label: 'shy', intensity: 0.8 }, actionHints: { shy: true } });
+    assert.equal(core.player.isActive('fidget_hands'), false);
+});
+
+test('suppressHintGesture on an intent skips the hint default', () => {
+    const core = makeCore();
+    core.handleComplexIntent({ emotion: { label: 'shy', intensity: 0.8 }, actionHints: { shy: true }, suppressHintGesture: true });
+    assert.deepEqual(core.player.activeNames(), []);
+});

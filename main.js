@@ -3,6 +3,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const vrmPaths = require('./src/avatar/vrm/vrm-paths.js');
+const { createReadyWatchdog } = require('./src/avatar/vrm/vrm-watchdog.js');
 
 // ── GPU optimisation — must be called BEFORE app 'ready' ─────────────────────
 // Forces Electron onto the discrete NVIDIA GPU instead of Intel integrated.
@@ -27,6 +28,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 let mainWindow = null;
 let avatarWindow = null;
+let vrmWatchdog = null; // fallback timer for the 3D avatar window (see vrm-watchdog.js)
 let tray = null;
 let isQuitting = false;
 
@@ -168,6 +170,7 @@ function saveAvatarSettings(updates) {
 // avatar-settings.json keys: avatarRenderer ('live2d' | 'vrm'), vrmModelPath,
 // vrmFraming ('bust' | 'half' | 'full'), vrmMaxFps (30 | 60). Live2D is the default.
 const VRM_DIR = path.join(resourcesBase, '3D_Models');
+const VRM_READY_TIMEOUT_MS = 20000; // generous: loading a ~20 MB model takes a few seconds
 
 function resolveVrmModelPath(settings = loadAvatarSettings()) {
     return vrmPaths.resolveVrmModelPath(settings, VRM_DIR);
@@ -175,6 +178,13 @@ function resolveVrmModelPath(settings = loadAvatarSettings()) {
 
 function usingVrmRenderer(settings = loadAvatarSettings()) {
     return vrmPaths.usingVrmRenderer(settings, VRM_DIR);
+}
+
+/** The 3D avatar could not start: remember Live2D as the renderer and reopen the avatar with it. */
+function fallbackToLive2D(reason) {
+    console.error('[Main] 3D avatar failed, falling back to Live2D:', reason);
+    saveAvatarSettings({ avatarRenderer: 'live2d' });
+    recreateAvatarWindow();
 }
 
 /** Close and reopen the avatar window after the renderer, model or view settings changed. */
@@ -372,8 +382,24 @@ function createAvatarWindow() {
     });
 
     // The 3D renderer has its own page; Live2D stays the default and the fallback.
-    const avatarPage = usingVrmRenderer(saved) ? path.join('vrm', 'avatar-window-vrm.html') : 'avatar-window.html';
+    const useVrm = usingVrmRenderer(saved);
+    const avatarPage = useVrm ? path.join('vrm', 'avatar-window-vrm.html') : 'avatar-window.html';
     avatarWindow.loadFile(path.join(__dirname, 'src', 'avatar', avatarPage));
+
+    // If the 3D page cannot even start (a module fails to load, the page crashes) nothing inside it
+    // can report the problem, so watch for it from here.
+    vrmWatchdog?.cancel();
+    vrmWatchdog = null;
+    if (useVrm) {
+        const watchdog = createReadyWatchdog({ timeoutMs: VRM_READY_TIMEOUT_MS, onFail: fallbackToLive2D });
+        vrmWatchdog = watchdog;
+        avatarWindow.webContents.on('did-fail-load', (event, code, description, url, isMainFrame) => {
+            if (isMainFrame) watchdog.fail(`the 3D avatar page failed to load: ${description}`);
+        });
+        avatarWindow.webContents.on('render-process-gone', (event, details) => {
+            watchdog.fail(`the 3D avatar process ended: ${details.reason}`);
+        });
+    }
 
     // DevTools only in dev mode
     if (isDev) avatarWindow.webContents.openDevTools({ mode: 'detach' });
@@ -403,7 +429,11 @@ function createAvatarWindow() {
     // and the old one's 'closed' event must not clear it.
     const thisWindow = avatarWindow;
     avatarWindow.on('closed', () => {
-        if (avatarWindow === thisWindow) avatarWindow = null;
+        if (avatarWindow === thisWindow) {
+            avatarWindow = null;
+            vrmWatchdog?.cancel();
+            vrmWatchdog = null;
+        }
         rebuildTrayMenu();
     });
 
@@ -418,6 +448,8 @@ function createAvatarWindow() {
  * Close the avatar window
  */
 function closeAvatarWindow() {
+    vrmWatchdog?.cancel();
+    vrmWatchdog = null;
     if (avatarWindow && !avatarWindow.isDestroyed()) {
         avatarWindow.close();
         avatarWindow = null;
@@ -744,10 +776,13 @@ ipcMain.handle('read-vrm-file', async (event, requestedPath) => {
  * The 3D avatar could not start (bad file, WebGL failure): fall back to Live2D
  * so the user is never left without an avatar.
  */
-ipcMain.on('avatar-vrm-failed', (event, message) => {
-    console.error('[Main] 3D avatar failed, falling back to Live2D:', message);
-    saveAvatarSettings({ avatarRenderer: 'live2d' });
-    recreateAvatarWindow();
+ipcMain.on('avatar-vrm-failed', (event, message) => fallbackToLive2D(message));
+
+/**
+ * The 3D avatar finished starting: stop its load watchdog.
+ */
+ipcMain.on('avatar-vrm-ready', (event) => {
+    if (vrmWatchdog && avatarWindow && event.sender === avatarWindow.webContents) vrmWatchdog.ready();
 });
 
 /**

@@ -26,13 +26,21 @@ export function resetFrameWarnings() {
  * @param {{expressions: Object, bones: Object, lookAt: {yaw: number, pitch: number}}} frame
  */
 export function applyFrame(vrm, frame) {
+    // VRM 0.x normalized bones live in the model's own -Z-facing frame (rotateVRM0 only turns the
+    // scene), which mirrors X and Z relative to VRM 1.0. Conjugating by that 180-degree turn
+    // about Y negates the X and Z angles and leaves Y alone.
+    const isVrm0 = vrm.meta?.metaVersion === '0';
     for (const [name, euler] of Object.entries(frame.bones)) {
         const node = vrm.humanoid?.getNormalizedBoneNode(name);
         if (!node) {
             warnOnce(`bone:${name}`, `model has no humanoid bone "${name}"; skipping`);
             continue;
         }
-        node.rotation.set(euler[0] * DEG, euler[1] * DEG, euler[2] * DEG);
+        node.rotation.set(
+            (isVrm0 ? -euler[0] : euler[0]) * DEG,
+            euler[1] * DEG,
+            (isVrm0 ? -euler[2] : euler[2]) * DEG,
+        );
     }
 
     const manager = vrm.expressionManager;

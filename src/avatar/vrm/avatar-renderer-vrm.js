@@ -79,6 +79,7 @@ async function init() {
     renderer.start();
 
     wireUi();
+    window.avatarAPI.reportVrmReady(); // lets the main process cancel its load watchdog
     console.log('[AvatarVRM] ready:', config.path);
 }
 

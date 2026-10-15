@@ -60,6 +60,7 @@ export class VrmAvatarCore {
         this.cursor = {};
         this._clock = 0;
         this._lastHintGesture = -Infinity;
+        this._lastGestureWasHint = false;
 
         this._expr = Object.fromEntries(EMOTION_EXPRESSIONS.map((n) => [n, 0]));
         this._exprTarget = { ...this._expr };
@@ -112,13 +113,21 @@ export class VrmAvatarCore {
         if (!intent) return;
         if (intent.emotion) this._applyEmotion(intent.emotion);
 
-        let gesture = typeof intent.gesture === 'string' ? intent.gesture : null;
+        const gesture = typeof intent.gesture === 'string' ? intent.gesture : null;
         if (gesture) {
-            this.player.play(gesture);
-        } else if (intent.actionHints && this._clock - this._lastHintGesture >= HINT_GESTURE_COOLDOWN) {
+            // The app sends the emotion beat (carrying actionHints) before the LLM's gesture, so a
+            // hint default may already be playing or still cooling down. The explicit choice wins
+            // over it, and keeps hint defaults quiet for the rest of the reply.
+            if (this.player.play(gesture, { force: this._lastGestureWasHint })) {
+                this._lastGestureWasHint = false;
+                this._lastHintGesture = this._clock;
+            }
+        } else if (!intent.suppressHintGesture && intent.actionHints
+                   && this._clock - this._lastHintGesture >= HINT_GESTURE_COOLDOWN) {
             const hint = Object.keys(HINT_DEFAULT_GESTURES).find((h) => intent.actionHints[h] === true);
             if (hint && this.player.play(HINT_DEFAULT_GESTURES[hint])) {
                 this._lastHintGesture = this._clock;
+                this._lastGestureWasHint = true;
             }
         }
     }

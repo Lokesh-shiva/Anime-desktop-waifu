@@ -144,7 +144,9 @@ function _scheduleArcBeats(arc, durationMs, actionHints, elapsedMs = 0, gesture 
             console.log(`[Arc] Beat fires: ${beat.label} @ ${absoluteMs.toFixed(0)}ms intensity=${beat.intensity}`);
             AvatarBridge.sendComplexIntent({
                 emotion: { label: beat.label, intensity: beat.intensity, sentimentScore: 0 },
-                actionHints
+                actionHints,
+                // The LLM chose a gesture for this reply: do not let an actionHints default compete with it.
+                ...(gesture ? { suppressHintGesture: true } : {})
             });
         };
 
@@ -185,7 +187,8 @@ export function playEmotionArc(arc, text, actionHints = {}, gesture = null) {
         console.log(`[Arc] Immediate beat: ${zeroBeat.label} @ intensity=${zeroBeat.intensity}`);
         AvatarBridge.sendComplexIntent({
             emotion: { label: zeroBeat.label, intensity: zeroBeat.intensity, sentimentScore: 0 },
-            actionHints
+            actionHints,
+            ...(gesture ? { suppressHintGesture: true } : {})
         });
     }
 

@@ -46,4 +46,5 @@ contextBridge.exposeInMainWorld('avatarAPI', {
     getVrmConfig: () => ipcRenderer.invoke('get-vrm-config'),
     readVrmFile: (path) => ipcRenderer.invoke('read-vrm-file', path),
     reportVrmFailure: (message) => ipcRenderer.send('avatar-vrm-failed', message),
+    reportVrmReady: () => ipcRenderer.send('avatar-vrm-ready'),
 });
