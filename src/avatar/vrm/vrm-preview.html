@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VRM Preview (dev)</title>
+    <style>
+        * { box-sizing: border-box; }
+        html, body { margin: 0; height: 100%; font: 13px/1.4 system-ui, sans-serif; background: #2a2d33; color: #e6e6e6; }
+        #layout { display: flex; height: 100%; }
+        #panel { width: 300px; padding: 10px; overflow-y: auto; background: #1d1f24; border-right: 1px solid #000; }
+        #stage { flex: 1; position: relative; background: linear-gradient(#5b6270, #3b404a); }
+        #avatar-container { position: absolute; inset: 0; }
+        h3 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #9aa4b2; }
+        button, select { font: inherit; background: #333843; color: inherit; border: 1px solid #4a5060; border-radius: 4px; padding: 3px 7px; cursor: pointer; }
+        button:hover { background: #404656; }
+        .grid { display: flex; flex-wrap: wrap; gap: 4px; }
+        label { display: block; margin: 3px 0; }
+        input[type=range] { width: 150px; vertical-align: middle; }
+        #status { margin-top: 10px; padding: 6px; background: #14161a; border-radius: 4px; font-family: ui-monospace, monospace; font-size: 11px; white-space: pre-wrap; min-height: 3em; }
+    </style>
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "../../../node_modules/three/build/three.module.js",
+            "three/addons/": "../../../node_modules/three/examples/jsm/",
+            "@pixiv/three-vrm": "../../../node_modules/@pixiv/three-vrm/lib/three-vrm.module.js"
+        }
+    }
+    </script>
+</head>
+
+<body>
+    <div id="layout">
+        <div id="panel">
+            <strong>VRM preview (dev tool)</strong>
+            <h3>Model</h3>
+            <select id="model" style="width:100%"></select>
+            <h3>Camera</h3>
+            <div class="grid" id="framing"></div>
+            <div class="grid" id="angles" style="margin-top:4px"></div>
+            <h3>Gestures</h3>
+            <div class="grid" id="gestures"></div>
+            <label><input type="checkbox" id="freeze"> freeze after a gesture reaches its peak</label>
+            <h3>Emotions</h3>
+            <div class="grid" id="emotions"></div>
+            <h3>Speech</h3>
+            <label><input type="checkbox" id="speak"> simulate speaking (lip sync)</label>
+            <h3>QA sheets (click a sheet to close it)</h3>
+            <div class="grid">
+                <button id="sheetGestures">all gestures</button>
+                <button id="sheetAxes">axis check</button>
+                <button id="sheetEmotions">emotions</button>
+            </div>
+            <h3>Cursor / gaze (axis check)</h3>
+            <label>eye X <input type="range" id="eyeX" min="-1" max="1" step="0.05" value="0"></label>
+            <label>eye Y <input type="range" id="eyeY" min="-1" max="1" step="0.05" value="0"></label>
+            <label>head yaw <input type="range" id="headX" min="-30" max="30" step="1" value="0"></label>
+            <label>head pitch <input type="range" id="headY" min="-30" max="30" step="1" value="0"></label>
+            <label>head roll <input type="range" id="headZ" min="-30" max="30" step="1" value="0"></label>
+            <button id="resetCursor">reset sliders</button>
+            <div id="status">loading…</div>
+        </div>
+        <div id="stage"><div id="avatar-container"></div></div>
+    </div>
+    <script type="module" src="vrm-preview.js"></script>
+</body>
+
+</html>
